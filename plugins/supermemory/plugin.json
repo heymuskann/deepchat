@@ -1,0 +1,57 @@
+{
+  "id": "com.deepchat.plugins.supermemory",
+  "name": "Supermemory",
+  "version": "0.1.0",
+  "publisher": "DeepChat",
+  "engines": {
+    "deepchat": ">=${app.version}",
+    "platforms": ["darwin", "linux", "win32"]
+  },
+  "activationEvents": ["onEnable"],
+  "capabilities": ["mcp.register", "skills.register"],
+  "source": {
+    "type": "deepchat-official",
+    "url": "${github.release.download}/deepchat-plugin-supermemory-${app.version}-${target.platform}-${arch}.dcplugin",
+    "publisher": "DeepChat"
+  },
+  "mcpServers": [
+    {
+      "id": "supermemory-connection",
+      "displayName": "Supermemory",
+      "transport": "http",
+      "url": "https://mcp.supermemory.ai/mcp"
+    }
+  ],
+  "skills": [
+    {
+      "id": "supermemory",
+      "path": "skills/supermemory/SKILL.md",
+      "scope": "agent"
+    }
+  ],
+  "toolPolicies": [
+    {
+      "serverId": "supermemory-connection",
+      "tools": {
+        "search_memory": "allow",
+        "get_profile": "allow",
+        "list_spaces": "allow",
+        "list_memories": "allow",
+        "list_documents": "allow",
+        "get_document": "allow",
+        "who_am_i": "allow",
+        "add_memory": "ask",
+        "forget_memory": "ask",
+        "listSpaces": "deny",
+        "whoAmI": "deny",
+        "getDocument": "deny",
+        "listDocuments": "deny",
+        "listMemories": "deny",
+        "select-space": "deny",
+        "guided-save": "deny",
+        "upload-file": "deny",
+        "memory-graph": "deny"
+      }
+    }
+  ]
+}

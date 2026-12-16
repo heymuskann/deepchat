@@ -7,6 +7,7 @@ import {
 import { normalizeMemUrl, type NowledgeMemConnections } from '@/nowledgeMem'
 import { ToolchainService } from '@/toolchains'
 import { createMinimalProcessEnvironment } from '@/mcp/processEnvironment'
+import { hasMcpIdentityBearingChange } from '@/mcp/serverIdentity'
 import { UserPlugins, type UserPluginRecord } from './userPlugins'
 import { UserPluginHooks } from './userPluginHooks'
 import { PLUGIN_INSTALL_DIRECTORY } from '@shared/pluginPaths'
@@ -101,6 +102,7 @@ type PluginServiceDeps = {
   mcpService: Pick<McpServicePort, 'isReady' | 'isServerRunning' | 'getServerLastError'> & {
     checkPluginRuntimePermissions(serverName: string): Promise<unknown>
     revokeMcpAppsByServer?(serverId: string): void
+    clearServerCredentials?(serverId: string): void
   }
   runtimeSupervisor: Pick<
     PluginRuntimeSupervisor,
@@ -665,7 +667,7 @@ export class PluginService implements PluginServicePort {
     }
     this.applyDeclaredExecutablePermissions(plugin.manifest, plugin.root)
 
-    await this.disableByOwner(pluginId)
+    await this.disableByOwner(pluginId, { keepMcpServers: true })
 
     let runtime: PluginRuntimeStatus | undefined
     if (plugin.manifest.runtime) {
@@ -682,10 +684,12 @@ export class PluginService implements PluginServicePort {
     this.registerSettingsContributions(plugin)
 
     if (runtime && runtime.state !== 'installed' && runtime.state !== 'running') {
+      await this.removeMcpServersByOwner(pluginId)
       return
     }
 
     const registeredServerNames = await this.registerMcpServers(plugin, runtime)
+    await this.removeMcpServersByOwner(pluginId, registeredServerNames)
     await this.registerSkills(plugin)
     this.registerToolPolicies(plugin)
     this.runtimeSupervisor.commitPluginRegistration(plugin.manifest.id)
@@ -701,7 +705,10 @@ export class PluginService implements PluginServicePort {
     }
   }
 
-  private async disableByOwner(pluginId: string): Promise<void> {
+  private async disableByOwner(
+    pluginId: string,
+    { keepMcpServers = false }: { keepMcpServers?: boolean } = {}
+  ): Promise<void> {
     let runtimeStopError: unknown
     try {
       await this.runtimeSupervisor.unregisterPlugin(pluginId)
@@ -713,14 +720,8 @@ export class PluginService implements PluginServicePort {
       })
     }
 
-    const servers = await this.mcpSettings.getMcpServers()
-    for (const [serverName, serverConfig] of Object.entries(servers)) {
-      if (this.isServerOwnedByPlugin(serverConfig, pluginId)) {
-        if (serverConfig.serverId) {
-          this.mcpService.revokeMcpAppsByServer?.(serverConfig.serverId)
-        }
-        await this.mcpSettings.removeMcpServer(serverName)
-      }
+    if (!keepMcpServers) {
+      await this.removeMcpServersByOwner(pluginId)
     }
 
     await this.skillService.unregisterPluginSkillsByOwner(pluginId)
@@ -729,6 +730,31 @@ export class PluginService implements PluginServicePort {
     this.removeResourceRecordsByOwner(pluginId)
     if (runtimeStopError) {
       throw runtimeStopError
+    }
+  }
+
+  private async removeMcpServersByOwner(
+    pluginId: string,
+    keep: readonly string[] = []
+  ): Promise<void> {
+    const servers = await this.mcpSettings.getMcpServers()
+    for (const [serverName, serverConfig] of Object.entries(servers)) {
+      if (!this.isServerOwnedByPlugin(serverConfig, pluginId) || keep.includes(serverName)) {
+        continue
+      }
+      if (serverConfig.serverId) {
+        this.mcpService.revokeMcpAppsByServer?.(serverConfig.serverId)
+        this.clearMcpServerSignIn(serverName, serverConfig.serverId)
+      }
+      await this.mcpSettings.removeMcpServer(serverName)
+    }
+  }
+
+  private clearMcpServerSignIn(serverName: string, serverId: string): void {
+    try {
+      this.mcpService.clearServerCredentials?.(serverId)
+    } catch (error) {
+      console.warn('[PluginHost] Failed to clear plugin MCP sign-in:', { serverName, error })
     }
   }
 
@@ -778,7 +804,7 @@ export class PluginService implements PluginServicePort {
         throw new Error(`Plugin MCP tool catalog is missing: ${server.toolCatalog}`)
       }
       const existing = existingServers[serverName]
-      if (existing && existing.ownerPluginId !== plugin.manifest.id) {
+      if (existing && !this.isServerOwnedByPlugin(existing, plugin.manifest.id)) {
         throw new Error(`MCP server "${serverName}" already exists and is not owned by this plugin`)
       }
 
@@ -853,7 +879,14 @@ export class PluginService implements PluginServicePort {
         if (existing.serverId) {
           this.mcpService.revokeMcpAppsByServer?.(existing.serverId)
         }
-        await this.mcpSettings.updateMcpServer(serverName, config)
+        const changed = hasMcpIdentityBearingChange(existing, { ...existing, ...config })
+        await this.mcpSettings.updateMcpServer(
+          serverName,
+          changed ? { ...config, authorization: undefined } : config
+        )
+        if (changed && existing.serverId) {
+          this.clearMcpServerSignIn(serverName, existing.serverId)
+        }
       } else {
         await this.mcpSettings.addMcpServer(serverName, config)
       }

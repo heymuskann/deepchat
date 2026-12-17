@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
-import { defineComponent } from 'vue'
+import { defineComponent, reactive } from 'vue'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 
 vi.mock('pinia', async () => vi.importActual<typeof import('pinia')>('pinia'))
@@ -41,6 +41,10 @@ const translations: Record<string, string> = {
   'chat.sidebar.remoteControlStatus.running': 'Remote running',
   'common.back': 'Back',
   'common.disabled': 'Disabled',
+  'settings.mcp.authenticate': 'Authenticate',
+  'settings.mcp.authRequired': 'Authentication required',
+  'settings.mcp.serverForm.credentialMemoryOnly':
+    'This credential is stored in memory only and will be lost when DeepChat exits.',
   'settings.plugins.disable': 'Disable',
   'settings.plugins.enable': 'Enable',
   'settings.plugins.quarantineDescription': 'Runtime was quarantined after an unclean exit.',
@@ -92,8 +96,10 @@ const findRemoteSettingsKey = (wrapper: ReturnType<typeof shallowMount>) =>
 async function mountDetail(
   options: {
     activationError?: string
+    authState?: string
     enabled?: boolean
     mcpServer?: {
+      serverId?: string
       integrityError?: string
       lifecycleState?: string
       lastError?: string
@@ -182,12 +188,29 @@ async function mountDetail(
   const router = {
     push: vi.fn()
   }
+  const serverName = options.mcpServer?.serverId ?? 'cua-driver'
+  const mcpStore = reactive({
+    serverAuthStatuses: (options.authState
+      ? { [serverName]: { state: options.authState, mode: 'interactive' } }
+      : {}) as Record<
+      string,
+      { state: string; mode?: string; authenticated?: boolean; persistent?: boolean }
+    >,
+    serverStatuses: {} as Record<string, boolean>,
+    serverLoadingStates: {},
+    startServerAuth: vi.fn().mockResolvedValue({ state: 'authenticating', authenticated: false })
+  })
 
   vi.doMock('@api/PluginClient', () => ({
     createPluginClient: () => pluginClient
   }))
   vi.doMock('@api/RemoteControlClient', () => ({
     createRemoteControlClient: () => remoteControlClient
+  }))
+  const notifyRenderer = vi.fn()
+  vi.doMock('@renderer-notifications/rendererNotificationPort', () => ({ notifyRenderer }))
+  vi.doMock('@/stores/mcp', () => ({
+    useMcpStore: () => mcpStore
   }))
   vi.doMock('vue-router', async () => {
     const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -238,7 +261,7 @@ async function mountDetail(
   })
   await flushPromises()
 
-  return { wrapper, pluginClient, remoteControlClient }
+  return { wrapper, pluginClient, remoteControlClient, mcpStore, notifyRenderer }
 }
 
 describe('OfficialPluginDetailPage', () => {
@@ -302,6 +325,86 @@ describe('OfficialPluginDetailPage', () => {
     expect(wrapper.text()).toContain('CUA runtime integrity mismatch')
     expect(wrapper.find('[data-testid="runtime-test"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="runtime-retry"]').exists()).toBe(false)
+  })
+
+  it('signs in to a plugin MCP server and refreshes the plugin once it runs again', async () => {
+    const { wrapper, pluginClient, mcpStore } = await mountDetail({
+      pluginId: 'com.deepchat.plugins.fixture',
+      enabled: true,
+      mcpServer: { serverId: 'fixture-remote', lastError: 'HTTP 401' },
+      authState: 'required'
+    })
+    const signedOut = await pluginClient.getPlugin.mock.results[0].value
+    pluginClient.getPlugin.mockResolvedValue({
+      ...signedOut,
+      mcpServers: signedOut.mcpServers.map((server) => ({
+        ...server,
+        running: true,
+        lastError: undefined
+      }))
+    })
+
+    expect(wrapper.text()).toContain('Authentication required')
+    await wrapper.find('[data-testid="mcp-server-authenticate"]').trigger('click')
+    expect(mcpStore.startServerAuth).toHaveBeenCalledWith('fixture-remote')
+
+    mcpStore.serverAuthStatuses['fixture-remote'] = { state: 'authenticated', authenticated: true }
+    await flushPromises()
+    expect(wrapper.text()).toContain('HTTP 401')
+
+    mcpStore.serverStatuses['fixture-remote'] = true
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('HTTP 401')
+    expect(wrapper.find('[data-testid="mcp-server-authenticate"]').exists()).toBe(false)
+  })
+
+  it('says so when a plugin MCP sign-in cannot start', async () => {
+    const { wrapper, mcpStore, notifyRenderer } = await mountDetail({
+      pluginId: 'com.deepchat.plugins.fixture',
+      enabled: true,
+      mcpServer: { serverId: 'fixture-remote' },
+      authState: 'required'
+    })
+    mcpStore.startServerAuth.mockResolvedValueOnce(null)
+
+    await wrapper.find('[data-testid="mcp-server-authenticate"]').trigger('click')
+    await flushPromises()
+
+    expect(notifyRenderer).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'error', code: 'settings.mcp.authStartFailed' })
+    )
+  })
+
+  it('warns when a plugin MCP sign-in is kept in memory only', async () => {
+    const { wrapper, mcpStore } = await mountDetail({
+      pluginId: 'com.deepchat.plugins.fixture',
+      enabled: true,
+      mcpServer: { serverId: 'fixture-remote' }
+    })
+    const memoryOnly = 'This credential is stored in memory only'
+    mcpStore.serverAuthStatuses['fixture-remote'] = {
+      state: 'authenticated',
+      authenticated: true,
+      persistent: true
+    }
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(memoryOnly)
+
+    mcpStore.serverAuthStatuses['fixture-remote'].persistent = false
+    await flushPromises()
+    expect(wrapper.text()).toContain(memoryOnly)
+  })
+
+  it('offers no sign-in for a plugin MCP server that is switched off', async () => {
+    const { wrapper } = await mountDetail({
+      pluginId: 'com.deepchat.plugins.fixture',
+      enabled: false,
+      mcpServer: { serverId: 'fixture-remote' },
+      authState: 'required'
+    })
+
+    expect(wrapper.text()).toContain('fixture-remote')
+    expect(wrapper.find('[data-testid="mcp-server-authenticate"]').exists()).toBe(false)
   })
 
   it('uses the plugin enable button to start Feishu remote too', async () => {

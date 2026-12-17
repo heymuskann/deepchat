@@ -268,10 +268,29 @@
                 <div v-if="server.lastError" class="break-all text-xs text-destructive">
                   {{ server.lastError }}
                 </div>
+                <div
+                  v-if="signInIsMemoryOnly(server)"
+                  class="text-xs text-amber-700 dark:text-amber-300"
+                >
+                  {{ t('settings.mcp.serverForm.credentialMemoryOnly') }}
+                </div>
               </div>
-              <span class="shrink-0 text-xs text-muted-foreground">
-                {{ formatMcpRuntimeState(server) }}
-              </span>
+              <div class="flex shrink-0 items-center gap-2">
+                <span class="text-xs text-muted-foreground">
+                  {{ formatMcpRuntimeState(server) }}
+                </span>
+                <DcButton
+                  v-if="needsSignIn(server)"
+                  data-testid="mcp-server-authenticate"
+                  size="sm"
+                  variant="outline"
+                  :disabled="mcpStore.serverLoadingStates[server.serverId]"
+                  @click="signIn(server)"
+                >
+                  <Icon icon="lucide:key-round" class="mr-2 size-4" />
+                  {{ t('settings.mcp.authenticate') }}
+                </DcButton>
+              </div>
             </div>
           </div>
         </DcSectionCard>
@@ -312,6 +331,8 @@ import { ScrollArea } from '@shadcn/components/ui/scroll-area'
 import { createPluginClient } from '@api/PluginClient'
 import { createRemoteControlClient } from '@api/RemoteControlClient'
 import { usePluginCatalogStore } from '@/stores/pluginCatalog'
+import { useMcpStore } from '@/stores/mcp'
+import { notifyRenderer } from '@renderer-notifications/rendererNotificationPort'
 import RemoteSettings from '../../../settings/components/RemoteSettings.vue'
 import type { ChannelSettingsMap, RemoteChannel } from '@shared/types/remote'
 import {
@@ -329,6 +350,7 @@ const router = useRouter()
 const pluginClient = createPluginClient()
 const remoteControlClient = createRemoteControlClient()
 const pluginCatalogStore = usePluginCatalogStore()
+const mcpStore = useMcpStore()
 
 const loading = ref(false)
 const remoteLoading = ref(false)
@@ -336,6 +358,7 @@ const pending = ref(false)
 const errorMessage = ref('')
 const remoteErrorMessage = ref('')
 const lastActionData = ref('')
+const signingInServer = ref<string>()
 const remoteSettingsVersion = ref(0)
 const FEISHU_PLUGIN_ID = 'com.deepchat.plugins.feishu'
 const remoteI18nKeyByChannel: Record<RemoteChannel, string> = {
@@ -455,6 +478,13 @@ function formatMcpRuntimeState(server: PluginMcpRuntimeStatus): string {
   if (!server.enabled) {
     return t('common.disabled')
   }
+  const authState = mcpStore.serverAuthStatuses[server.serverId]?.state
+  if (authState === 'required') {
+    return t('settings.mcp.authRequired')
+  }
+  if (authState === 'error') {
+    return t('settings.mcp.authFailed')
+  }
   if (isComputerUsePlugin.value && runtimeUnavailable.value) {
     return formatRuntimeState(plugin.value?.runtime?.state)
   }
@@ -465,6 +495,33 @@ function formatMcpRuntimeState(server: PluginMcpRuntimeStatus): string {
     return t('settings.plugins.runtimeStates.readyOnDemand')
   }
   return t('settings.plugins.runtimeStates.installed')
+}
+
+async function signIn(server: PluginMcpRuntimeStatus): Promise<void> {
+  signingInServer.value = server.serverId
+  if (await mcpStore.startServerAuth(server.serverId)) return
+  signingInServer.value = undefined
+  notifyRenderer({
+    kind: 'error',
+    code: 'settings.mcp.authStartFailed',
+    title: t('settings.mcp.authFailed'),
+    description: t('common.error.requestFailed')
+  })
+}
+
+function signInIsMemoryOnly(server: PluginMcpRuntimeStatus): boolean {
+  const auth = mcpStore.serverAuthStatuses[server.serverId]
+  return !!auth?.authenticated && auth.persistent === false
+}
+
+function needsSignIn(server: PluginMcpRuntimeStatus): boolean {
+  const auth = mcpStore.serverAuthStatuses[server.serverId]
+  return (
+    server.enabled &&
+    !!auth &&
+    ['required', 'error', 'authenticating'].includes(auth.state) &&
+    (auth.mode === 'interactive' || auth.credential?.configured === true)
+  )
 }
 
 async function loadPlugin(): Promise<void> {
@@ -675,6 +732,22 @@ function disableRemotePlugin(): void {
 watch(pluginId, () => {
   void loadCurrentDetail()
 })
+
+watch(
+  () => {
+    const serverName = signingInServer.value
+    return (
+      !!serverName &&
+      !!mcpStore.serverAuthStatuses[serverName]?.authenticated &&
+      !!mcpStore.serverStatuses[serverName]
+    )
+  },
+  (ready) => {
+    if (!ready) return
+    signingInServer.value = undefined
+    void loadPlugin()
+  }
+)
 
 onMounted(() => {
   void loadCurrentDetail()

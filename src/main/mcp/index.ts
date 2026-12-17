@@ -336,6 +336,10 @@ export class McpService implements McpServicePort {
     this.mcpAppSandboxRegistry?.revokeByServer(serverId)
   }
 
+  clearServerCredentials(serverId: string): void {
+    this.mcpOAuthManager.clearServerCredentials(serverId)
+  }
+
   private handleRegistryChanged(): void {
     this.toolManager.invalidateRegistry()
     this.onRegistryChanged()

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { app, shell } from 'electron'
 import { zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { hasMcpIdentityBearingChange } from '@/mcp/serverIdentity'
 
 vi.mock('electron-store', () => ({
   default: class MockElectronStore {
@@ -78,7 +79,8 @@ const createPluginService = async (
     stopServer: vi.fn().mockResolvedValue(undefined),
     stopServerDuringShutdownByName: vi.fn().mockResolvedValue(undefined),
     getServerLastError: vi.fn().mockReturnValue(undefined),
-    checkPluginRuntimePermissions: vi.fn().mockResolvedValue(undefined)
+    checkPluginRuntimePermissions: vi.fn().mockResolvedValue(undefined),
+    clearServerCredentials: vi.fn()
   }
   const runtimeRegistrations = new Map<string, Record<string, unknown>>()
   const runtimeSupervisor = {
@@ -507,6 +509,74 @@ describe('PluginService', () => {
     })
   })
 
+  it('keeps a plugin MCP sign-in across launches until the server moves, and clears it on disable', async () => {
+    const fixture = await createDirectoryFixture()
+    const manifestPath = path.join(fixture.pluginRoot, 'plugin.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    manifest.mcpServers = [
+      { id: 'fixture-remote', transport: 'http', url: 'https://mcp.example.com/mcp' }
+    ]
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    const presenter = await createPluginService('darwin', fixture.appPath)
+    expect((await presenter.enablePlugin(fixture.pluginId)).ok).toBe(true)
+    const signedIn = {
+      serverId: '7d6a1c2e-0b9f-4c3a-8e1d-2f4b5a6c7d8e',
+      authorization: { mode: 'interactive', clientId: 'fixture-client' }
+    }
+    Object.assign(presenter.__mocks.mcpServers['fixture-remote'] as object, signedIn)
+    const beforeRestart = { ...(presenter.__mocks.mcpServers['fixture-remote'] as object) }
+
+    await presenter.initialize()
+
+    const afterRestart = presenter.__mocks.mcpServers['fixture-remote'] as object
+    expect(afterRestart).toMatchObject(signedIn)
+    expect(hasMcpIdentityBearingChange(beforeRestart, afterRestart)).toBe(false)
+    expect(presenter.__mocks.mcpService.clearServerCredentials).not.toHaveBeenCalled()
+
+    manifest.mcpServers[0].url = 'https://mcp.example.org/mcp'
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    await presenter.initialize()
+
+    const moved = presenter.__mocks.mcpServers['fixture-remote'] as Record<string, unknown>
+    expect(moved).toMatchObject({
+      serverId: signedIn.serverId,
+      baseUrl: 'https://mcp.example.org/mcp/'
+    })
+    expect(moved.authorization).toBeUndefined()
+    expect(presenter.__mocks.mcpService.clearServerCredentials).toHaveBeenCalledWith(
+      signedIn.serverId
+    )
+    presenter.__mocks.mcpService.clearServerCredentials.mockClear()
+
+    expect((await presenter.disablePlugin(fixture.pluginId)).ok).toBe(true)
+
+    expect(presenter.__mocks.mcpServers['fixture-remote']).toBeUndefined()
+    expect(presenter.__mocks.mcpService.clearServerCredentials).toHaveBeenCalledWith(
+      signedIn.serverId
+    )
+  })
+
+  it('disables a plugin when its MCP sign-in cannot be cleared', async () => {
+    const fixture = await createDirectoryFixture()
+    const manifestPath = path.join(fixture.pluginRoot, 'plugin.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    manifest.mcpServers = [
+      { id: 'fixture-remote', transport: 'http', url: 'https://mcp.example.com/mcp' }
+    ]
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    const presenter = await createPluginService('darwin', fixture.appPath)
+    expect((await presenter.enablePlugin(fixture.pluginId)).ok).toBe(true)
+    Object.assign(presenter.__mocks.mcpServers['fixture-remote'] as object, {
+      serverId: '7d6a1c2e-0b9f-4c3a-8e1d-2f4b5a6c7d8e'
+    })
+    presenter.__mocks.mcpService.clearServerCredentials.mockImplementationOnce(() => {
+      throw new Error('MCP credential store is unavailable')
+    })
+
+    expect((await presenter.disablePlugin(fixture.pluginId)).ok).toBe(true)
+    expect(presenter.__mocks.mcpServers['fixture-remote']).toBeUndefined()
+  })
+
   it('returns saved Nowledge settings with an inactive warning after registration fails', async () => {
     const pluginId = 'com.deepchat.plugins.nowledge-mem'
     const fixture = await createDirectoryFixture({ pluginId })
@@ -525,7 +595,7 @@ describe('PluginService', () => {
     }
     const presenter = await createPluginService('darwin', { appPath: fixture.appPath, nowledgeMem })
     expect((await presenter.enablePlugin(pluginId)).ok).toBe(true)
-    presenter.__mocks.mcpSettings.addMcpServer.mockRejectedValueOnce(
+    presenter.__mocks.mcpSettings.updateMcpServer.mockRejectedValueOnce(
       new Error('registration failed')
     )
     const result = await presenter.invokeAction(pluginId, 'nowledge.save', {})

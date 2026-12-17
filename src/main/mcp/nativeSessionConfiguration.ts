@@ -19,10 +19,10 @@ export async function nativeMcpSessionConfiguration(options: ConfigurationOption
   const servers: Record<string, DimMcpServer> = Object.create(null)
   const bridgeServerNames: string[] = []
   for (const [name, config] of Object.entries(options.servers)) {
-    if (selected && !selected.has(name)) continue
-    const pluginOwned =
-      options.pluginOwns(name) || !!config.ownerPluginId || config.source === 'plugin'
-    if ((!options.enabled && !pluginOwned) || !config.enabled) continue
+    const pluginActive = options.pluginOwns(name)
+    if (selected && !selected.has(name) && !pluginActive) continue
+    const pluginOwned = pluginActive || !!config.ownerPluginId || config.source === 'plugin'
+    if ((!options.enabled && !pluginOwned) || (!config.enabled && !pluginActive)) continue
     if (pluginOwned || config.type === 'inmemory') {
       bridgeServerNames.push(name)
       continue

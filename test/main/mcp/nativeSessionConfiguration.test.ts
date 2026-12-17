@@ -26,17 +26,20 @@ it('exports selected native transports and keeps product-owned services in the p
     oauth: server(),
     fixed: server({ customHeaders: { Authorization: 'Bearer configured-only' } }),
     local: server({ type: 'stdio', command: 'node' }),
-    plugin: server({ source: 'plugin', ownerPluginId: 'user.plugin' }),
+    plugin: server({ source: 'plugin', ownerPluginId: 'user.plugin', enabled: false }),
+    idle: server({ source: 'plugin', ownerPluginId: 'user.plugin', enabled: false }),
     desktop: server({ type: 'inmemory' }),
     disabled: server({ enabled: false }),
     unselected: server()
   }
   const before = JSON.stringify(servers)
   const result = await nativeMcpSessionConfiguration({
-    selectedServerIds: Object.keys(servers).filter((name) => name !== 'unselected'),
+    selectedServerIds: Object.keys(servers).filter(
+      (name) => name !== 'unselected' && name !== 'plugin'
+    ),
     enabled: true,
     servers,
-    pluginOwns: () => false,
+    pluginOwns: (name) => name === 'plugin',
     authorization,
     stdio
   })

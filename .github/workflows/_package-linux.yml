@@ -132,6 +132,9 @@ jobs:
       - name: Bundle Memcode plugin
         run: pnpm run plugin:bundle -- --name memcode --platform linux --arch ${{ inputs.arch }}
 
+      - name: Bundle Supermemory plugin
+        run: pnpm run plugin:bundle -- --name supermemory --platform linux --arch ${{ inputs.arch }}
+
       - name: Package Linux
         run: pnpm exec electron-builder --linux --${{ inputs.arch }} --publish=never
 
@@ -199,6 +202,14 @@ jobs:
         run: >-
           pnpm run plugin:verify --
           --name memcode
+          --platform linux
+          --arch "${{ inputs.arch }}"
+          --plugin-root "dist/${{ env.UNPACKED_DIRECTORY }}/resources/app.asar.unpacked/plugins"
+
+      - name: Verify bundled Supermemory plugin
+        run: >-
+          pnpm run plugin:verify --
+          --name supermemory
           --platform linux
           --arch "${{ inputs.arch }}"
           --plugin-root "dist/${{ env.UNPACKED_DIRECTORY }}/resources/app.asar.unpacked/plugins"
